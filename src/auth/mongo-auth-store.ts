@@ -38,7 +38,11 @@ export class MongoAuthStore implements AuthStore {
         this.logger.info("Authorization session locally expired", { userId, createdAt: document.createdAt, expiresAt: document.expiresAt });
         return undefined;
       }
-      return { accessToken: document.accessToken, expiresAt: document.expiresAt.getTime(), rememberedCredentials: document.rememberedCredentials, ...(document.authenticatedEmail ? { authenticatedEmail: document.authenticatedEmail } : {}) };
+      return {
+        accessToken: document.accessToken, expiresAt: document.expiresAt.getTime(),
+        ...(document.rememberedCredentials && { rememberedCredentials: document.rememberedCredentials }),
+        ...(document.authenticatedEmail && { authenticatedEmail: document.authenticatedEmail }),
+      };
     });
   }
 
@@ -46,11 +50,22 @@ export class MongoAuthStore implements AuthStore {
     await this.run("set", userId, async () => {
       const document: AuthDocument = {
         _id: userId, accessToken: session.accessToken,
-        createdAt: new Date(), expiresAt: new Date(session.expiresAt), rememberedCredentials: session.rememberedCredentials, authenticatedEmail: session.authenticatedEmail,
+        createdAt: new Date(), expiresAt: new Date(session.expiresAt),
+        ...(session.rememberedCredentials && { rememberedCredentials: session.rememberedCredentials }),
+        ...(session.authenticatedEmail && { authenticatedEmail: session.authenticatedEmail }),
       };
       await this.collection.replaceOne({ _id: userId }, document, { upsert: true, timeoutMS: 10000 });
       this.logger.info("Authorization session saved", { userId, createdAt: document.createdAt, expiresAt: document.expiresAt });
     });
+  }
+
+  async renew(userId: string, expectedToken: string, replacement: string): Promise<boolean> {
+    const result = await this.run("renew", userId, () => this.collection.updateOne(
+      { _id: userId, accessToken: expectedToken, $expr: { $gt: ["$expiresAt", "$$NOW"] } },
+      { $set: { accessToken: replacement } },
+      { upsert: false, timeoutMS: 10000 },
+    ));
+    return result.matchedCount === 1;
   }
 
   async delete(userId: string, accessToken?: string): Promise<void> {

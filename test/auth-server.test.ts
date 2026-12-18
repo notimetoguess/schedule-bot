@@ -1,3 +1,5 @@
+import { ResultStore } from "../src/student/result-store.js";
+import { ScheduleImageStore } from "../src/schedule/image-store.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createHmac } from "node:crypto";
@@ -35,9 +37,11 @@ async function withServer(
   auth: AuthStore = new MemoryAuthStore(),
   checkReady?: () => Promise<boolean>,
   crypto: CredentialCrypto | null = credentialCrypto,
+  scheduleImageStore?: ScheduleImageStore,
 ) {
   const challenges = new AuthChallengeStore();
   const server = createAuthServer({
+    scheduleImageStore,
     botToken,
     checkReady,
     publicUrl,
@@ -73,6 +77,21 @@ function postChallenge(baseUrl: string, initData: string, origin = publicUrl): P
     body: JSON.stringify({ initData }),
   });
 }
+
+test("student result handles can never be fetched through schedule image URLs", async (context) => {
+  const results = new ResultStore();
+  context.after(() => results.close());
+  const { handle } = results.save("1", 1, "token", [{ semesterId: 1, semesterName: "01", disciplineName: "private", score: "99" }]);
+  const images = new ScheduleImageStore();
+  const publicId = images.put("1", [Buffer.from("public")]);
+  await withServer(async () => { throw new Error("unexpected login"); }, async (baseUrl) => {
+    const fetchImage = (key: string) => fetch(baseUrl + "/schedule-images/" + key + "/0.jpg");
+    assert.equal((await fetchImage(publicId)).status, 200);
+    const response = await fetchImage(handle);
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(await response.text(), /private|99/);
+  }, undefined, undefined, null, images);
+});
 
 test("auth server serves protected assets and stores only the resulting token", async () => {
   let credentials: [string, string] | undefined;

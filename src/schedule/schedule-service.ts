@@ -1,4 +1,4 @@
-import { AuthLoginCoordinator } from "../auth/auth-login-coordinator.js";
+import { AuthenticatedReads } from "../auth/authenticated-reads.js";
 import type { AuthStore } from "../auth/auth-store.js";
 import type { CredentialCrypto } from "../auth/credential-crypto.js";
 import { WebDkClient, WebDkError } from "../integrations/webdk.js";
@@ -15,47 +15,28 @@ export interface ScheduleResult { lessons: ScheduleLesson[]; cached: boolean; vi
 export class ScheduleService {
   private readonly cache = new Map<string, CachedSchedule>();
   private readonly subjectCache = new Map<string, CachedSubjects>();
-  private readonly coordinator = new AuthLoginCoordinator();
+  readonly reads: AuthenticatedReads;
   constructor(
-    private readonly store: AuthStore,
+    store: AuthStore,
     private readonly webDk: WebDkClient,
-    private readonly crypto?: CredentialCrypto,
+    crypto?: CredentialCrypto,
     private readonly profileStore?: StudentProfileStore,
     private readonly cacheMs = 300_000,
-  ) {}
+  ) {
+    this.reads = new AuthenticatedReads(store, webDk, crypto, (userId) => this.clear(userId));
+  }
 
   async get(userId: string, dateFrom: string, dateTo: string, view: ScheduleView = "all", semesterId?: number): Promise<ScheduleResult> {
     const key = userId + "\u0000" + dateFrom + "\u0000" + dateTo;
-    return this.coordinator.run(userId, async () => {
-      const current = await this.store.get(userId);
-      if (!current) throw new WebDkError("unauthorized", "No active session");
-      const afterWait = this.cache.get(key);
-      try {
-        if (afterWait && afterWait.token === current.accessToken && afterWait.expiresAt > Date.now()) {
-          afterWait.usedAt = Date.now();
-          return await this.project(userId, current.accessToken, dateFrom, dateTo, afterWait.lessons, true, view, semesterId);
-        }
-        const lessons = await this.webDk.getSchedule(current.accessToken, dateFrom, dateTo);
-        this.save(key, current.accessToken, lessons);
-        return await this.project(userId, current.accessToken, dateFrom, dateTo, lessons, false, view, semesterId);
-      } catch (error) {
-        if (!(error instanceof WebDkError) || error.kind !== "unauthorized" || !current.rememberedCredentials || !this.crypto) throw error;
-        let credentials;
-        try { credentials = this.crypto.decrypt(userId, current.rememberedCredentials); }
-        catch { await this.store.delete(userId, current.accessToken); throw new WebDkError("unauthorized", "Stored credentials cannot be read"); }
-        let result;
-        try { result = await this.webDk.login(credentials.email, credentials.password); }
-        catch (loginError) {
-          if (loginError instanceof WebDkError && loginError.kind === "credentials") await this.store.delete(userId, current.accessToken);
-          throw loginError;
-        }
-        const replacement = { ...current, accessToken: result.accessToken };
-        await this.store.set(userId, replacement);
-        this.clear(userId);
-        const lessons = await this.webDk.getSchedule(result.accessToken, dateFrom, dateTo);
-        this.save(key, result.accessToken, lessons);
-        return await this.project(userId, result.accessToken, dateFrom, dateTo, lessons, false, view, semesterId);
+    return this.reads.run(userId, async (token) => {
+      const cached = this.cache.get(key);
+      if (cached && cached.token === token && cached.expiresAt > Date.now()) {
+        cached.usedAt = Date.now();
+        return this.project(userId, token, dateFrom, dateTo, cached.lessons, true, view, semesterId);
       }
+      const lessons = await this.webDk.getSchedule(token, dateFrom, dateTo);
+      this.save(key, token, lessons);
+      return this.project(userId, token, dateFrom, dateTo, lessons, false, view, semesterId);
     });
   }
   clear(userId: string): void {

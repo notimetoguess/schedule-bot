@@ -33,14 +33,20 @@ test("MongoDB persistence, dates, expiry index, replacement, deletion and eventu
     const restartedCollection = second.db(name).collection<AuthDocument>("auth_sessions");
     const restarted = new MongoAuthStore(restartedCollection);
     assert.deepEqual(await restarted.get("42"), { accessToken: "old", expiresAt });
+    assert.equal(await restarted.renew("42", "old", "renewed"), true);
+    assert.deepEqual(Object.keys((await restartedCollection.findOne({ _id: "42" }))!).sort(), ["_id", "accessToken", "createdAt", "expiresAt"]);
+    assert.equal(await restarted.renew("42", "old", "stale"), false);
+    assert.deepEqual(await restarted.get("42"), { accessToken: "renewed", expiresAt });
     await restarted.set("42", { accessToken: "new", expiresAt });
     await restarted.delete("42", "old");
     assert.equal((await restarted.get("42"))?.accessToken, "new");
     assert.equal(await restartedCollection.countDocuments({ _id: "42" }), 1);
     await restarted.delete("42");
+    assert.equal(await restarted.renew("42", "new", "stale"), false);
     assert.equal(await restarted.get("42"), undefined);
 
     await restarted.set("expired", { accessToken: "expired", expiresAt: Date.now() - 1 });
+    assert.equal(await restarted.renew("expired", "expired", "new"), false);
     assert.equal(await restarted.get("expired"), undefined);
     const deadline = Date.now() + 90_000;
     while (await restartedCollection.findOne({ _id: "expired" })) {

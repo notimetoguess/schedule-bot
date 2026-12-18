@@ -1,4 +1,4 @@
-import type { LoginResult, ScheduleLesson, StudentSubject, WebDkStudentProfile } from "../types.js";
+import type { Assessment, LoginResult, ProfileSummary, ScheduleLesson, StudentSubject, WebDkStudentProfile } from "../types.js";
 
 export const DEFAULT_WEBDK_BASE_URL = "https://web-dk.lntu.edu.ua/api/student/";
 
@@ -11,7 +11,7 @@ export function normalizeWebDkBaseUrl(rawUrl: string | undefined): string {
   return value.replace(/\/+$/, "") + "/";
 }
 
-export type WebDkErrorKind = "credentials" | "unauthorized" | "version" | "network" | "server" | "malformed";
+export type WebDkErrorKind = "credentials" | "unauthorized" | "forbidden" | "version" | "network" | "server" | "malformed";
 
 export class WebDkError extends Error {
   constructor(
@@ -110,6 +110,35 @@ export class WebDkClient {
   }
 
   async getStudentSubjects(accessToken: string): Promise<StudentSubject[]> {
+    return (await this.resultRows(accessToken)).map(validateStudentSubject);
+  }
+
+  async getAssessments(accessToken: string): Promise<Assessment[]> {
+    return (await this.resultRows(accessToken)).map((row, index) => {
+      const subject = validateStudentSubject(row, index);
+      const data = record(row)!;
+      const disciplineName = displayValue(subject.disciplineName);
+      const semesterName = displayValue(subject.semesterName);
+      if (!Number.isSafeInteger(subject.semesterId) || subject.semesterId < 0 || !disciplineName || !semesterName) {
+        throw new WebDkError("malformed", "Invalid assessment");
+      }
+      const credits = displayValue(data.testResultCredit);
+      const ects = [data.altTestRate, credits, data.nationalRateName, data.testScaleName]
+        .map(value => displayValue(value)?.toUpperCase().match(/\b(FX|[A-F])\b/u)?.[1]).find(Boolean);
+      return {
+        ...subject,
+        disciplineName,
+        semesterName,
+        type: displayValue(data.studyTypeName) ?? displayValue(data.testScaleName),
+        score: displayValue(data.testRate),
+        instructor: displayValue(data.examiner),
+        credits: credits && /^\d+(?:[.,]\d+)?$/.test(credits) ? credits : undefined,
+        ects,
+      };
+    });
+  }
+
+  private async resultRows(accessToken: string): Promise<unknown[]> {
     const endpoint = "testResult/list";
     const response = await this.request(endpoint, {
       method: "POST",
@@ -127,10 +156,32 @@ export class WebDkClient {
     if (!Array.isArray(payload)) {
       throw new WebDkError("malformed", "Student-subject response is not an array", response.status, undefined, endpoint, contentType);
     }
-    return payload.map(validateStudentSubject);
+    return payload;
   }
 
   async getStudentProfile(accessToken: string): Promise<WebDkStudentProfile> {
+    const data = await this.profileRecord(accessToken);
+    if (typeof data.courseName !== "string") {
+      throw new WebDkError("malformed", "Student profile has no course", undefined, undefined, "studentAnketa/studentAnketa2");
+    }
+    return { courseName: data.courseName, educationLevelName: optionalString(data, "osvitaLevelName") };
+  }
+
+  async getProfileSummary(accessToken: string): Promise<ProfileSummary> {
+    const data = await this.profileRecord(accessToken);
+    const email = displayValue(data.email);
+    return {
+      name: displayValue(data.fio),
+      group: displayValue(data.studyGroupName),
+      course: displayValue(data.courseName),
+      faculty: displayValue(data.facultyName),
+      specialty: displayValue(data.specialityName),
+      educationLevel: displayValue(data.osvitaLevelName),
+      email: email && /^[^\s@]+@(?:[^\s@.]+\.)*lntu\.edu\.ua$/i.test(email) ? email : undefined,
+    };
+  }
+
+  private async profileRecord(accessToken: string): Promise<Record<string, unknown>> {
     const endpoint = "studentAnketa/studentAnketa2";
     const response = await this.request(endpoint, {
       method: "POST",
@@ -141,12 +192,13 @@ export class WebDkClient {
     const payload = await readPayload(response, endpoint);
 
     if (!response.ok) throwWebDkResponseError(response, payload, contentType, endpoint, "Student-profile request failed");
+    if (Array.isArray(payload) && !payload.length) return {};
     const item = Array.isArray(payload) ? payload[0] : payload;
     const data = record(item);
-    if (!data || typeof data.courseName !== "string") {
-      throw new WebDkError("malformed", "Student profile has no course", response.status, undefined, endpoint, contentType);
+    if (!data || Array.isArray(item)) {
+      throw new WebDkError("malformed", "Invalid student profile", response.status, undefined, endpoint, contentType);
     }
-    return { courseName: data.courseName, educationLevelName: optionalString(data, "osvitaLevelName") };
+    return data;
   }
 
   private async request(path: string, init: RequestInit): Promise<Response> {
@@ -167,6 +219,7 @@ function throwWebDkResponseError(
   fallback: string,
 ): never {
   const code = getNumber(payload, "errorCode");
+  if (response.status === 403) throw new WebDkError("forbidden", "Access denied", 403, code, endpoint, contentType);
   const message = getString(payload, "message");
   const problemType = getString(payload, "type") ?? getString(payload, "title");
   const detail = getString(payload, "detail") || message || getString(payload, "error_description") || fallback;
@@ -192,6 +245,7 @@ async function readPayload(response: Response, endpoint: string): Promise<unknow
   try {
     return JSON.parse(text);
   } catch {
+    if (response.status === 403) return undefined;
     if (!response.ok) {
       throw new WebDkError("server", `Upstream HTTP ${response.status} non-JSON response`, response.status, undefined, endpoint, contentType);
     }
@@ -211,6 +265,14 @@ function parseJwtExpiresInSeconds(token: string, nowMs = Date.now()): number | u
   } catch {
     return undefined;
   }
+}
+
+function displayValue(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== "string" && !Number.isFinite(value)) throw new WebDkError("malformed", "Invalid student field");
+  const text = String(value).trim().replace(/\s+/gu, " ");
+  if (text.length > 512) throw new WebDkError("malformed", "Oversized student field");
+  return text || undefined;
 }
 
 function record(value: unknown): Record<string, unknown> | null {

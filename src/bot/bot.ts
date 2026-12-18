@@ -14,6 +14,8 @@ import { registerLoginCommand } from "./commands/login.command.js";
 import { registerLogoutCommand } from "./commands/logout.command.js";
 import { registerCabinetCommand } from "./commands/cabinet.command.js";
 import { registerStartCommand } from "./commands/start.command.js";
+import { registerStudentViews } from "./actions/student.actions.js";
+import { ResultStore } from "../student/result-store.js";
 import { registerErrorHandler } from "./handlers/error.handler.js";
 import { registerInlineQueryHandler } from "./handlers/inline-query.handler.js";
 import { registerTextHandler } from "./handlers/text.handler.js";
@@ -31,6 +33,8 @@ export type { BotDependencies } from "./types.js";
 export function createBot(token: string, webDk: WebDkClient, dependencies: BotDependencies) {
   const bot = new Telegraf<BotContext>(token);
   const store = createSessionStore();
+  const results = dependencies.studentResults ?? new ResultStore();
+  dependencies = { ...dependencies, studentResults: results };
 
   bot.use(async (ctx, next) => {
     try { await next(); }
@@ -49,7 +53,8 @@ export function createBot(token: string, webDk: WebDkClient, dependencies: BotDe
   bot.use(createSessionMiddleware(store));
   if (dependencies.notifications) bot.use(createNotificationDiscoveryMiddleware(dependencies.notifications));
   bot.use(privateChatMiddleware);
-  registerStartCommand(bot, dependencies);
+  const openSuccess = registerStudentViews(bot, webDk, dependencies, results);
+  registerStartCommand(bot, dependencies, openSuccess);
   registerLoginCommand(bot, dependencies);
   registerLogoutCommand(bot, dependencies);
   registerCabinetCommand(bot, dependencies);
@@ -65,7 +70,7 @@ export function createBot(token: string, webDk: WebDkClient, dependencies: BotDe
   registerTextHandler(bot, dependencies);
   registerErrorHandler(bot);
 
-  return { bot, close: () => store.close() };
+  return { bot, close: () => { store.close(); results.close(); } };
 }
 
 function registerInlineScheduleMenuActions(bot: Telegraf<BotContext>, webDk: WebDkClient, dependencies: BotDependencies): void {

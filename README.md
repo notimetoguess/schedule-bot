@@ -8,6 +8,11 @@ Inline mode works in groups and channels without adding the bot. Type `@your_bot
 
 Each user can start at most two login or schedule operations in a rolling 30-second window. A personal schedule operation may make both a timetable request and a student-subject request; the UI limit applies once to the schedule operation.
 
+In private chat, signed-in students can also open **Успішність** (`/success`, or `@your_bot_username success` inline handoff to private chat) to pick a semester and browse paginated grade cards, and **Профіль** (`/profile`) to view a read-only summary of their academic profile. See the feature guides:
+
+- [Успішність (`/success`)](docs/success/README.md)
+- [Профіль (`/profile`)](docs/profile/README.md)
+
 ## Project structure
 
 The source is grouped by runtime responsibility:
@@ -19,6 +24,7 @@ src/
 ├── http/          # Authentication server, endpoint handlers, and HTTP helpers
 ├── integrations/  # External API clients
 ├── schedule/      # Schedule date calculations and message formatting
+├── student/       # Private student grades/profile presentation and ephemeral result cache
 ├── shared/        # Utilities shared across runtime boundaries
 ├── stores/        # General-purpose in-memory stores
 ├── webapp/        # Static Telegram Mini App assets

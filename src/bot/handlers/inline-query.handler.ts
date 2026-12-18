@@ -24,6 +24,7 @@ export function registerInlineQueryHandler(bot: Telegraf<BotContext>, dependenci
     let message: string;
     try {
       await authStore.delete(userKey(ctx));
+      dependencies.studentResults?.delete(userKey(ctx));
       dependencies.scheduleService?.clear(userKey(ctx));
       dependencies.scheduleImageStore?.clearOwner(userKey(ctx));
       dependencies.scheduleTextStore?.clearOwner(userKey(ctx));
@@ -39,6 +40,13 @@ export function registerInlineQueryHandler(bot: Telegraf<BotContext>, dependenci
   bot.on("inline_query", async (ctx) => {
     const userId = userKey(ctx);
     const inlineCommand = ctx.inlineQuery.query.trim().toLowerCase();
+    if (inlineCommand === "success") {
+      await ctx.answerInlineQuery([], {
+        cache_time: 0, is_personal: true,
+        button: { text: "Успішність у приватному чаті", start_parameter: "success" },
+      });
+      return;
+    }
     if (inlineCommand === "logout") {
       await ctx.answerInlineQuery([{ ...messageInlineResult(
         "logout", "Вийти з облікового запису", "Запит на вихід з облікового запису надіслано. Очікуйте підтвердження.", undefined, logoutThumbnail,
@@ -61,7 +69,7 @@ export function registerInlineQueryHandler(bot: Telegraf<BotContext>, dependenci
       return;
     }
     if (query !== "show all" && query !== "show me") {
-      await ctx.answerInlineQuery([messageInlineResult("inline-command-instructions", "Як показати розклад", "Загальний: @" + ctx.botInfo.username + " show all.\nВаші предмети: @" + ctx.botInfo.username + " show me.\nДля авторизації введіть @" + ctx.botInfo.username + " login.\nДля виходу введіть @" + ctx.botInfo.username + " logout.", undefined, showThumbnail)], { cache_time: 0, is_personal: true });
+      await ctx.answerInlineQuery([messageInlineResult("inline-command-instructions", "Як показати розклад", "Загальний: @" + ctx.botInfo.username + " show all.\nВаші предмети: @" + ctx.botInfo.username + " show me.\nУспішність (приватно): @" + ctx.botInfo.username + " success.\nДля авторизації введіть @" + ctx.botInfo.username + " login.\nДля виходу введіть @" + ctx.botInfo.username + " logout.", undefined, showThumbnail)], { cache_time: 0, is_personal: true });
       return;
     }
     if (!auth) {

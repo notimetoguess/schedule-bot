@@ -7,6 +7,7 @@ import { AuthChallengeStore } from "../src/auth/auth-challenges.js";
 import { AuthStoreUnavailableError, MemoryAuthStore, type AuthStore } from "../src/auth/auth-store.js";
 import { createBot } from "../src/bot/bot.js";
 import { ScheduleImageStore } from "../src/schedule/image-store.js";
+import { ScheduleTextStore } from "../src/schedule/text-store.js";
 import { ScheduleImageRenderer } from "../src/schedule/schedule-image-renderer.js";
 import { todayRange } from "../src/schedule/dates.js";
 import type { BotContext, BotDependencies } from "../src/bot/types.js";
@@ -25,14 +26,20 @@ const botInfo = {
 };
 
 function setup(options: {
+  studentClient?: Pick<WebDkClient, "getAssessments" | "getProfileSummary">;
+  renderResultPage?: BotDependencies["renderResultPage"];
+  failUpload?: boolean;
+  adminEmails?: ReadonlySet<string>;
   authStore?: AuthStore;
   scheduleImageRenderer?: BotDependencies["scheduleImageRenderer"];
   scheduleImageStore?: BotDependencies["scheduleImageStore"];
+  scheduleTextStore?: BotDependencies["scheduleTextStore"];
   getSchedule?: (token: string, from: string, to: string) => Promise<ScheduleLesson[]>;
   notifications?: BotDependencies["notifications"];
 } = {}) {
   const ranges: Array<[string, string, string]> = [];
   const client = {
+    ...options.studentClient,
     async getSchedule(token: string, from: string, to: string): Promise<ScheduleLesson[]> {
       ranges.push([token, from, to]);
       if (options.getSchedule) return options.getSchedule(token, from, to);
@@ -43,9 +50,12 @@ function setup(options: {
   const challenges = new AuthChallengeStore();
   const requestLimiter = new SlidingWindowRateLimiter(2, 30_000);
   const { bot, close } = createBot("999:test", client, {
+    renderResultPage: options.renderResultPage,
+    adminEmails: options.adminEmails,
     authStore,
     scheduleImageRenderer: options.scheduleImageRenderer,
     scheduleImageStore: options.scheduleImageStore,
+    scheduleTextStore: options.scheduleTextStore,
     notifications: options.notifications,
     challenges,
     requestLimiter,
@@ -77,6 +87,15 @@ function setup(options: {
     },
     async editMessageMedia(...args: unknown[]) {
       calls.push({ method: "editMessageMedia", payload: { args } });
+      if (options.failUpload) throw new Error("private Telegram failure");
+      return true;
+    },
+    async deleteMessage() {
+      calls.push({ method: "deleteMessage", payload: {} });
+      return true;
+    },
+    async editMessageCaption(...args: unknown[]) {
+      calls.push({ method: "editMessageCaption", payload: { args } });
       return true;
     },
   };
@@ -94,7 +113,7 @@ function setup(options: {
       chat: type === "private" ? { id: userId, type, first_name: "Test" } : { id: -1001, type, title: "Group" },
       from: { id: userId, is_bot: false, first_name: "Test" },
       text,
-      ...(command ? { entities: [{ type: "bot_command" as const, offset: 0, length: text.length }] } : {}),
+      ...(command ? { entities: [{ type: "bot_command" as const, offset: 0, length: text.split(" ")[0]!.length }] } : {}),
     },
   });
   const inline = (userId: number, query = "") => ({
@@ -131,6 +150,260 @@ function setup(options: {
   });
   return { authStore, calls, close, dispatch, inline, chosen, message, callback, inlineCallback, ranges, getNextMessageId: () => nextMessageId };
 }
+
+function studentFixture(options: Parameters<typeof setup>[0] = {}) {
+  const reads: string[] = [];
+  const fixture = setup({
+    studentClient: {
+      async getAssessments(token) {
+        reads.push(token);
+        const subject = { semesterId: 7, semesterName: "07 семестр", disciplineName: "Private subject", score: "81" };
+        return [...Array(12).fill(subject), { ...subject, semesterId: 2, semesterName: "02 семестр", disciplineName: "History" }];
+      },
+      async getProfileSummary(token) { reads.push(token); return { name: "Private name" }; },
+    },
+    renderResultPage: async (page) => Buffer.from(page.text),
+    ...options,
+  });
+  const login = (id = 1, token = "token-" + id) => fixture.authStore.set(String(id), { accessToken: token, expiresAt: Date.now() + 600_000 });
+  const command = (text: string) => fixture.dispatch(fixture.message(1, text, 1, "private", true));
+  const last = () => JSON.stringify(fixture.calls.at(-1)?.payload);
+  const button = (label: string) => {
+    const markup = last();
+    const match = markup.match(new RegExp('"text":"' + label + '","callback_data":"([^"]+)"'));
+    assert(match?.[1], "Missing button: " + label);
+    return match[1];
+  };
+  return { ...fixture, reads, login, command, last, button };
+}
+
+test("success inline handoff is private and the picker edits one message across pages", async (context) => {
+  const fixture = studentFixture();
+  context.after(fixture.close);
+  await fixture.dispatch(fixture.inline(1, " SUCCESS "));
+  assert.deepEqual(fixture.calls.at(-1)?.payload.results, []);
+  assert.match(fixture.last(), /"start_parameter":"success"/);
+  assert.deepEqual(fixture.reads, []);
+  await fixture.login();
+  await fixture.command("/start success");
+  assert.match(fixture.last(), /02 семестр.*07 семестр/);
+  const picker = fixture.button("07 семестр");
+  await fixture.dispatch(fixture.callback(1, picker, 100));
+  assert.equal(fixture.calls.at(-1)?.method, "editMessageMedia");
+  const args = fixture.calls.at(-1)?.payload.args as Array<{ media: { source: Buffer } }>;
+  assert.match(args[3]!.media.source.toString(), /Private subject/);
+  assert.doesNotMatch(args[3]!.media.source.toString(), /History/);
+  assert.doesNotMatch(fixture.last(), /token-1|Private subject|schedule-images/);
+  await fixture.dispatch(fixture.callback(1, fixture.button("Далі ›"), 100));
+  assert.match(fixture.last(), /‹ Назад/);
+  const change = fixture.callback(1, fixture.button("Змінити семестр"), 100);
+  Object.assign(change.callback_query.message, { photo: [] });
+  await fixture.dispatch(change);
+  assert.equal(fixture.calls.at(-1)?.method, "editMessageCaption");
+  assert.match(fixture.last(), /02 семестр/);
+  await fixture.dispatch(fixture.callback(1, fixture.button("02 семестр"), 100));
+  assert.match(fixture.last(), /02 семестр/);
+  assert.deepEqual(fixture.reads, ["token-1"]);
+  assert.equal(fixture.calls.filter(call => call.method === "sendMessage").length, 1);
+});
+
+test("private profile and success reject unauthenticated, mismatched and inline callbacks", async (context) => {
+  const fixture = studentFixture();
+  context.after(fixture.close);
+  await fixture.command("/profile");
+  assert.match(fixture.last(), /web_app/);
+  await fixture.login();
+  await fixture.dispatch(fixture.message(1, "/start success", 1, "supergroup", true));
+  await fixture.dispatch(fixture.inlineCallback(1, "student:profile"));
+  const mismatch = fixture.callback(1, "student:success", 3);
+  mismatch.callback_query.message.chat.id = 2;
+  await fixture.dispatch(mismatch);
+  assert.deepEqual(fixture.reads, []);
+  await fixture.dispatch(fixture.callback(1, "student:profile", 3));
+  assert.match(fixture.last(), /Private name/);
+  await fixture.command("/profile");
+  assert.match(fixture.last(), /Private name/);
+  await fixture.command("/success");
+  assert.match(fixture.last(), /Забагато запитів/);
+  assert.deepEqual(fixture.reads, ["token-1", "token-1"]);
+});
+
+test("result handles reject cross-user, invalid semester, out-of-bounds, stale and expired selections", async (context) => {
+  const fixture = studentFixture();
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.login(2);
+  await fixture.command("/success");
+  const picker = fixture.button("07 семестр");
+  for (const [user, data] of [[2, picker], [1, picker.replace(/:7:0$/, ":8:0")], [1, picker + "99"]] as const) {
+    await fixture.dispatch(fixture.callback(user, data, 100));
+    assert.match(fixture.last(), /оновіть|застаріл/i);
+  }
+  await fixture.login(1, "changed");
+  await fixture.dispatch(fixture.callback(1, picker, 100));
+  assert.match(fixture.last(), /оновіть|застаріл/i);
+  await fixture.command("/success");
+  const fresh = fixture.button("02 семестр");
+  const now = Date.now();
+  context.mock.method(Date, "now", () => now + 300_001);
+  await fixture.dispatch(fixture.callback(1, fresh, 101));
+  assert.match(fixture.last(), /оновіть|застаріл/i);
+  assert.deepEqual(fixture.reads, ["token-1", "changed"]);
+  assert(!fixture.calls.some(call => call.method === "editMessageMedia"));
+});
+
+test("existing inline schedule pagination remains owner-bound and independent of student controls", async (context) => {
+  const images = new ScheduleImageStore();
+  const texts = new ScheduleTextStore();
+  const fixture = studentFixture({ scheduleImageStore: images, scheduleTextStore: texts });
+  context.after(fixture.close);
+  const image = images.put("1", [Buffer.from("one"), Buffer.from("two")]);
+  const text = texts.put("1", ["first", "second"]);
+  for (const data of ["schedule-image:" + image + ":1", "schedule-text:" + text + ":1"]) {
+    await fixture.dispatch(fixture.inlineCallback(2, data));
+    assert.equal(fixture.calls.at(-1)?.method, "answerCallbackQuery");
+    assert.match(fixture.last(), /show_alert/);
+    await fixture.dispatch(fixture.inlineCallback(1, data));
+    assert.match(fixture.last(), data.includes("image") ? /schedule-images.*1.jpg/ : /second/);
+  }
+  assert.deepEqual(fixture.reads, []);
+});
+
+test("private menu keeps the admin entry conditional alongside the student views", async (context) => {
+  const fixture = studentFixture({ adminEmails: new Set(["admin@example.org"]) });
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.command("/start");
+  assert.match(fixture.last(), /student:success.*student:profile/);
+  assert.doesNotMatch(fixture.last(), /cabinet:home/);
+  await fixture.authStore.set("1", { accessToken: "second", expiresAt: Date.now() + 60_000, authenticatedEmail: "admin@example.org" });
+  await fixture.command("/start");
+  assert.match(fixture.last(), /cabinet:home/);
+});
+
+for (const inline of [false, true]) {
+  test("clears cached grades on " + (inline ? "inline logout" : "/logout"), async (context) => {
+    const fixture = studentFixture();
+    context.after(fixture.close);
+    await fixture.login();
+    await fixture.dispatch(fixture.callback(1, "student:success", 20));
+    const picker = fixture.button("02 семестр");
+    if (inline) await fixture.dispatch(fixture.chosen(1));
+    else await fixture.command("/logout");
+    await fixture.dispatch(fixture.callback(1, picker, 100));
+    assert.match(fixture.last(), /web_app/);
+    await fixture.login();
+    await fixture.dispatch(fixture.callback(1, picker, 100));
+    assert.match(fixture.last(), /застаріли/);
+    assert.deepEqual(fixture.reads, ["token-1"]);
+  });
+}
+
+test("logout while rendering discards the page even when rendering succeeds", async (context) => {
+  const store = new MemoryAuthStore();
+  const fixture = studentFixture({
+    authStore: store,
+    async renderResultPage() { await store.delete("1"); return Buffer.from("private"); },
+  });
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.command("/success");
+  await fixture.dispatch(fixture.callback(1, fixture.button("07 семестр"), 100));
+  assert.match(fixture.last(), /web_app/);
+  assert(!fixture.calls.some(call => call.method === "editMessageMedia"));
+});
+
+test("session changes during profile request do not deliver stale data or remove the replacement", async (context) => {
+  const store = new MemoryAuthStore();
+  const fixture = studentFixture({ authStore: store, studentClient: {
+    async getAssessments() { return []; },
+    async getProfileSummary() {
+      await store.set("1", { accessToken: "replacement", expiresAt: Date.now() + 60_000 });
+      return { name: "secret student" };
+    },
+  } });
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.command("/success");
+  assert.match(fixture.last(), /ще немає/);
+  await fixture.command("/profile");
+  assert.doesNotMatch(fixture.last(), /secret student/);
+  assert.equal((await store.get("1"))?.accessToken, "replacement");
+});
+
+test("media edits stay private and text fallback paginates without public image storage", async (context) => {
+  const images = new ScheduleImageStore();
+  const put = context.mock.method(images, "put");
+  const fixture = studentFixture({ scheduleImageStore: images, async renderResultPage() { throw new Error("render failed"); } });
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.command("/success");
+  await fixture.dispatch(fixture.callback(1, fixture.button("07 семестр"), 100));
+  assert.equal(fixture.calls.at(-1)?.method, "editMessageText");
+  assert.match(fixture.last(), /Private subject/);
+  const next = fixture.callback(1, fixture.button("Далі ›"), 100);
+  Object.assign(next.callback_query.message, { photo: [] });
+  await fixture.dispatch(next);
+  assert.equal(fixture.calls.at(-1)?.method, "sendMessage");
+  assert.match(fixture.last(), /‹ Назад/);
+  assert.equal(put.mock.callCount(), 0);
+});
+
+test("a failed Telegram upload is not retried as a second disclosure", async (context) => {
+  const fixture = studentFixture({ failUpload: true });
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.command("/success");
+  await fixture.dispatch(fixture.callback(1, fixture.button("07 семестр"), 100));
+  assert.deepEqual(fixture.calls.map(call => call.method), ["sendMessage", "answerCallbackQuery", "editMessageMedia", "sendMessage"]);
+  assert.match(fixture.last(), /Спробуйте/);
+  assert.doesNotMatch(fixture.last(), /Private subject|Telegram failure/);
+});
+
+test("an authorization store outage with cached grades never uses stale data", async (context) => {
+  const fixture = studentFixture();
+  context.after(fixture.close);
+  await fixture.login();
+  await fixture.command("/success");
+  const picker = fixture.button("07 семестр");
+  context.mock.method(fixture.authStore, "get", async () => { throw new AuthStoreUnavailableError(); });
+  await fixture.dispatch(fixture.callback(1, picker, 100));
+  assert.match(fixture.last(), /тимчасово недоступний/);
+  assert.doesNotMatch(fixture.last(), /web_app|Private subject/);
+});
+
+test("student failures do not expose payloads, delete valid sessions or fall back to schedules", async (context) => {
+  const logs: unknown[] = [];
+  for (const method of ["warn", "error", "info"] as const) {
+    context.mock.method(console, method, (...args: unknown[]) => logs.push(args));
+  }
+  for (const command of ["/success", "/profile"] as const) {
+    for (const kind of ["network", "malformed", "server", "forbidden", "unauthorized"] as const) {
+      const fail = async () => { throw new WebDkError(kind, "sensitive-payload"); };
+      const fixture = studentFixture({ studentClient: { getAssessments: fail, getProfileSummary: fail } });
+      context.after(fixture.close);
+      await fixture.login();
+      await fixture.command(command);
+      assert.match(fixture.last(), kind === "unauthorized" ? /web_app/ : kind === "forbidden" ? /Немає доступу/ : /Спробуйте/);
+      assert.equal(Boolean(await fixture.authStore.get("1")), kind !== "unauthorized");
+      assert.deepEqual(fixture.ranges, []);
+      assert.doesNotMatch(JSON.stringify([fixture.calls, logs]), /token-1|sensitive-payload/);
+    }
+  }
+});
+
+test("profile and success reads never persist student data to auth or profile stores", async (context) => {
+  const authStore = new MemoryAuthStore();
+  const fixture = studentFixture({ authStore });
+  context.after(fixture.close);
+  await fixture.login();
+  const authSet = context.mock.method(authStore, "set");
+  await fixture.command("/profile");
+  await fixture.command("/success");
+  assert.equal(authSet.mock.callCount(), 0);
+  await fixture.dispatch(fixture.inline(1, "help"));
+  assert.match(fixture.last(), /@schedule_test_bot success/);
+});
 
 test("unauthorized users receive Mini App entry points and chat text is never treated as credentials", async () => {
   const fixture = setup();

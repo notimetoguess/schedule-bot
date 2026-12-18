@@ -12,6 +12,110 @@ function jwtWithExp(expSeconds: number): string {
   return `${header}.${payload}.sig`;
 }
 
+test("private results preserve separate assessments, zero and ungraded rows without expanding schedule subjects", async () => {
+  const subject = { disciplineName: "Аналіз", semesterId: 5, semesterName: "05 семестр" };
+  const extraKeys = {
+    isExtSummary: 0, cycleName: "ДПП", hourCount: 150, isHourAccepted: 0, isRateAccepted: 0,
+    coeffAccepted: null, weekCount: 16, isIndividual: 0, studyPlanPartName: null, orderNum: 1,
+    extSummaryName: null, isCarryForward: 0, isExtSumHoursAccepted: 0, testResultNotes: null, isDvvs: 0,
+  };
+  const data = [
+    { ...extraKeys, ...subject, studyTypeName: "Екзамен", testRate: 0, examiner: "Доцент А. А.; Доцент Б. Б.", testResultCredit: "4,5", altTestRate: "FX", testScaleName: "Сто балів іспит (0-100)", nationalRateName: "Незадовільно" },
+    { ...extraKeys, ...subject, studyTypeName: "Курсова робота[ІЗД]", testRate: null, altTestRate: null, testResultCredit: "0", testScaleName: null, nationalRateName: null, examiner: null },
+    { ...extraKeys, ...subject, disciplineName: "Практика\n", studyTypeName: "Практика (додаток)", testRate: "88", altTestRate: "B", testResultCredit: "3", testScaleName: "Сто балів залік (0-100)", nationalRateName: "Зараховано" },
+  ];
+  const client = new WebDkClient("3.00", async (url, init) => {
+    assert.match(String(url), /testResult\/list$/);
+    assert.equal(init?.method, "POST");
+    assert.equal(init?.body, "{}");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer student");
+    return jsonResponse(data);
+  });
+  const rows = await client.getAssessments("student");
+  assert.deepEqual(rows[0], { ...subject, type: "Екзамен", score: "0", instructor: "Доцент А. А.; Доцент Б. Б.", credits: "4,5", ects: "FX" });
+  assert.deepEqual(rows[1], { ...subject, type: "Курсова робота[ІЗД]", score: undefined, instructor: undefined, credits: "0", ects: undefined });
+  assert.deepEqual(rows[2], { ...subject, disciplineName: "Практика", type: "Практика (додаток)", score: "88", instructor: undefined, credits: "3", ects: "B" });
+  assert.deepEqual(await client.getStudentSubjects("student"), [
+    subject,
+    subject,
+    { ...subject, disciplineName: "Практика\n" },
+  ]);
+});
+
+test("profile allows academic fields only, including partial records and institutional email", async () => {
+  const profile = {
+    fio: "ПІБ Тестовий",
+    firstName: "Джон",
+    fioEng: null,
+    facultyName: "Факультет комп’ютерних та інформаційних технологій",
+    studyGroupName: "КН-11",
+    dateOfBirth: "2006-01-10 00:00:00",
+    sexId: 0,
+    sexName: "Чоловік",
+    courseName: "3 курс",
+    specialityName: "122 Комп'ютерні науки",
+    specializationName: null,
+    studyProgramName: "Комп'ютерні науки",
+    financingSourceName: "Бюджет",
+    osvitaLevelName: "Бакалавр",
+    baseOsvitaLevelName: "Повна загальна середня освіта",
+    educationFormName: "Денна",
+    entryDate: "2024-09-01 00:00:00",
+    chairName: "Кафедра комп’ютерних наук",
+    countryId: 380,
+    countryCode: "UA",
+    countryName: "Україна",
+    photo: "A".repeat(2048),
+    studentCardId: null,
+    phone: "+233543545343",
+    email: "someemail@edu.ua",
+    addrLocation: "some location info",
+    addrPostal: null,
+  };
+  const client = new WebDkClient("3.00", async (url, init) => {
+    assert.match(String(url), /studentAnketa\/studentAnketa2$/);
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer student");
+    return jsonResponse([profile]);
+  });
+  const summary = await client.getProfileSummary("student");
+  assert.deepEqual(summary, {
+    name: profile.fio,
+    group: profile.studyGroupName,
+    course: profile.courseName,
+    faculty: profile.facultyName,
+    specialty: profile.specialityName,
+    educationLevel: profile.osvitaLevelName,
+    email: undefined,
+  });
+  assert.doesNotMatch(JSON.stringify(summary), /2006-01-10|233543545343|location info|Україна|AAAA|someemail/);
+  assert.deepEqual(await client.getStudentProfile("student"), { courseName: "3 курс", educationLevelName: "Бакалавр" });
+
+  profile.email = "student@lntu.edu.ua";
+  assert.equal((await client.getProfileSummary("student")).email, profile.email);
+  profile.email = "student@sub.lntu.edu.ua";
+  assert.equal((await client.getProfileSummary("student")).email, profile.email);
+});
+
+test("student endpoints reject bad shapes, forbidden responses and malformed scores", async () => {
+  for (const payload of [null, "text", [42], [[1]]]) {
+    const client = new WebDkClient("3.00", async () => jsonResponse(payload));
+    await assert.rejects(client.getProfileSummary("token"), { kind: "malformed" });
+    await assert.rejects(client.getAssessments("token"), { kind: "malformed" });
+  }
+  for (const badRow of [
+    { semesterId: 1, semesterName: "01", disciplineName: "Test", testRate: {} },
+    { semesterId: 1, semesterName: "   ", disciplineName: "Test" },
+    { semesterId: 1, semesterName: "01".repeat(300), disciplineName: "Test" },
+  ]) {
+    const malformed = new WebDkClient("3.00", async () => jsonResponse([badRow]));
+    await assert.rejects(malformed.getAssessments("token"), { kind: "malformed" });
+  }
+  for (const body of ["Forbidden", '{"errorCode":20700}']) {
+    const client = new WebDkClient("3.00", async () => new Response(body, { status: 403 }));
+    await assert.rejects(client.getAssessments("token"), { kind: "forbidden" });
+  }
+});
+
 test("login sends JSON to auth/login and validates token response", async () => {
   let request: { url: string; init: RequestInit } | undefined;
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {

@@ -6,8 +6,9 @@ import { ensureAdmin } from "../helpers/admin.js";
 import { cabinetKeyboard } from "../keyboards/admin.keyboard.js";
 import type { BotContext, BotDependencies } from "../types.js";
 
-export function registerStartCommand(bot: Telegraf<BotContext>, dependencies: BotDependencies): void {
+export function registerStartCommand(bot: Telegraf<BotContext>, dependencies: BotDependencies, openSuccess: (ctx: BotContext) => Promise<void>): void {
   bot.start(async (ctx) => {
+    if (ctx.startPayload === "success") return openSuccess(ctx);
     clearTransient(ctx.session);
     if (ctx.startPayload === "cabinet") {
       if (await ensureAdmin(ctx, dependencies)) await ctx.reply("Твій кабінет:", cabinetKeyboard);
