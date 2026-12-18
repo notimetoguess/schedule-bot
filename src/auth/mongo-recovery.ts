@@ -5,6 +5,7 @@ import { databaseDiagnostic } from "./mongo-diagnostics.js";
 
 interface RecoveryDependencies {
   store: AuthStore;
+  onSessionChange?(userId: string): void;
   connect(): Promise<unknown>;
   initialize(): Promise<unknown>;
   ping(): Promise<unknown>;
@@ -59,8 +60,19 @@ export class RecoveringAuthStore implements AuthStore {
     catch (error) { this.unavailable(error, "operation"); throw new AuthStoreUnavailableError(error); }
   }
   get(userId: string, now?: number): Promise<AuthSession | undefined> { return this.operation(() => this.deps.store.get(userId, now)); }
-  set(userId: string, session: AuthSession): Promise<void> { return this.operation(() => this.deps.store.set(userId, session)); }
-  delete(userId: string, token?: string): Promise<void> { return this.operation(() => this.deps.store.delete(userId, token)); }
+  async set(userId: string, session: AuthSession): Promise<void> {
+    await this.operation(() => this.deps.store.set(userId, session));
+    this.deps.onSessionChange?.(userId);
+  }
+  async renew(userId: string, expectedToken: string, replacement: string): Promise<boolean> {
+    const renewed = await this.operation(() => this.deps.store.renew(userId, expectedToken, replacement));
+    if (renewed) this.deps.onSessionChange?.(userId);
+    return renewed;
+  }
+  async delete(userId: string, token?: string): Promise<void> {
+    await this.operation(() => this.deps.store.delete(userId, token));
+    this.deps.onSessionChange?.(userId);
+  }
 
   private async run(): Promise<void> {
     let attempt = 0;

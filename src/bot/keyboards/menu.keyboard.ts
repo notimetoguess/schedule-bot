@@ -4,6 +4,7 @@ export function menuKeyboard(admin = false) {
   return Markup.inlineKeyboard([
     [Markup.button.callback("Загальний розклад", "menu:view:all")],
     [Markup.button.callback("Мій розклад", "menu:view:me")],
+    [Markup.button.callback("Успішність", "student:success"), Markup.button.callback("Профіль", "student:profile")],
     ...(admin ? [[Markup.button.callback("Твій кабінет", "cabinet:home")]] : []),
   ]);
 }

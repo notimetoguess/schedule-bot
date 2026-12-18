@@ -26,7 +26,7 @@ export function registerMenuActions(
   bot.action("menu:back", async (ctx) => {
     await ctx.answerCbQuery();
     if (await ensureAuthorized(ctx, dependencies)) {
-      try { await ctx.editMessageText("Оберіть тип розкладу:", menuKeyboard(await isAdmin(ctx, dependencies))); }
+      try { await ctx.editMessageText("Оберіть дію:", menuKeyboard(await isAdmin(ctx, dependencies))); }
       catch (error) { if (!(error instanceof Error && /message is not modified/i.test(error.message))) throw error; }
     }
   });

@@ -107,7 +107,7 @@ function svgLabeledText(value: string, x: number, y: number, size: number, bold:
   return svgText(label, x, y, size, true, "#1556aa")
     + svgText(valueText, x + textWidth(label, size, true), y, size, false, "#172b4d");
 }
-function svgText(value: string, x: number, y: number, size: number, bold: boolean, fill: string, centered = false): string {
+export function svgText(value: string, x: number, y: number, size: number, bold: boolean, fill: string, centered = false): string {
   let cursor = centered ? x - textWidth(value, size, bold) / 2 : x;
   let path = "";
   for (const char of value) {
@@ -118,7 +118,7 @@ function svgText(value: string, x: number, y: number, size: number, bold: boolea
   return `<path d="${path}" fill="${fill}"/>`;
 }
 
-function textWidth(value: string, size: number, bold: boolean): number {
+export function textWidth(value: string, size: number, bold: boolean): number {
   return [...value].reduce((width, char) => width + fontFor(char, bold).getAdvanceWidth(char, size), 0);
 }
 

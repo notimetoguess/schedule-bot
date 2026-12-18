@@ -2,6 +2,7 @@ import { AuthChallengeStore } from "./auth/auth-challenges.js";
 import { MongoClient } from "mongodb";
 import { RecoveringAuthStore } from "./auth/mongo-recovery.js";
 import { MongoAuthStore } from "./auth/mongo-auth-store.js";
+import { ResultStore } from "./student/result-store.js";
 import { MongoStudentProfileStore } from "./profile/mongo-student-profile-store.js";
 import { createBot } from "./bot/bot.js";
 import { loadConfig } from "./config.js";
@@ -33,8 +34,10 @@ const notificationStore = new MongoNotificationStore(
   database.collection("announcement_deliveries"),
 );
 const announcements = new MongoAnnouncementStore(database.collection("announcements"));
+const studentResults = new ResultStore();
 const authStore = new RecoveringAuthStore({
   store: mongoStore,
+  onSessionChange: (userId) => studentResults.delete(userId),
   connect: () => mongoClient.connect(),
   initialize: () => mongoStore.initialize(),
   ping: () => database.command({ ping: 1 }, { timeoutMS: 5000 }),
@@ -57,6 +60,7 @@ const credentialCrypto = config.credentialsEncryptionKey ? new CredentialCrypto(
 const scheduleImageStore = new ScheduleImageStore();
 const scheduleTextStore = new ScheduleTextStore();
 const dependencies = {
+  studentResults,
   authStore,
   challenges,
   requestLimiter,
@@ -110,6 +114,8 @@ try {
   notifications.start();
   await bot.telegram.setMyCommands([
     { command: "start", description: "Почати або відкрити меню" },
+    { command: "success", description: "Успішність за семестр" },
+    { command: "profile", description: "Переглянути профіль" },
     { command: "login", description: "Відкрити безпечну авторизацію" },
     { command: "logout", description: "Вийти з облікового запису" },
     { command: "cabinet", description: "Відкрити кабінет адміністратора" },
