@@ -41,11 +41,15 @@ test("startup retries indefinitely with capped backoff, gates operations, then p
     await assert.rejects(f.recovery.get("42"), AuthStoreUnavailableError);
     await assert.rejects(f.recovery.set("42", { accessToken: "new", expiresAt: 999 }), AuthStoreUnavailableError);
     await assert.rejects(f.recovery.delete("42"), AuthStoreUnavailableError);
+    await assert.rejects(f.recovery.renew("42", "persisted", "fresh"), AuthStoreUnavailableError);
     for (let i = 0; i < 9; i++) await f.tick();
     assert.deepEqual(f.delays.slice(0, 9), [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
     assert.equal(f.state.connects, 10);
     assert.equal(await f.recovery.checkReady(), true);
     assert.equal((await f.recovery.get("42"))?.accessToken, "persisted");
+    assert.equal(await f.recovery.renew("42", "wrong", "fresh"), false);
+    assert.equal(await f.recovery.renew("42", "persisted", "fresh"), true);
+    assert.equal((await f.recovery.get("42"))?.accessToken, "fresh");
     assert.doesNotMatch(JSON.stringify(f.logs), /secret|persisted/);
   } finally { await f.recovery.stop(); }
   assert.equal(f.state.closed, 1);

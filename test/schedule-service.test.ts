@@ -6,6 +6,25 @@ import { MemoryAuthStore } from "../src/auth/auth-store.js";
 import { WebDkClient, WebDkError } from "../src/integrations/webdk.js";
 import { ScheduleService } from "../src/schedule/schedule-service.js";
 
+test("logout or replacement during a delayed refresh never resurrects the old account", async () => {
+  for (const replace of [false, true]) {
+    const crypto = new CredentialCrypto(randomBytes(32));
+    const store = new MemoryAuthStore();
+    const expiresAt = Date.now() + 60_000;
+    await store.set("42", { accessToken: "old", expiresAt, rememberedCredentials: crypto.encrypt("42", { email: "student", password: "pw" }) });
+    const service = new ScheduleService(store, {
+      async getSchedule() { throw new WebDkError("unauthorized", "rejected"); },
+      async login() {
+        await store.delete("42");
+        if (replace) await store.set("42", { accessToken: "other", expiresAt });
+        return { accessToken: "stale" };
+      },
+    } as never, crypto);
+    await assert.rejects(service.get("42", "from", "to"), WebDkError);
+    assert.equal((await store.get("42"))?.accessToken, replace ? "other" : undefined);
+  }
+});
+
 test("an early WebDk rejection renews a remembered session once and caches the schedule", async () => {
   const crypto = new CredentialCrypto(randomBytes(32));
   const store = new MemoryAuthStore();

@@ -1,4 +1,6 @@
 import type { Context } from "telegraf";
+import type { ResultStore } from "../student/result-store.js";
+import type { renderResultPage } from "../student/presentation.js";
 import type { AuthChallengeStore } from "../auth/auth-challenges.js";
 import type { AuthStore } from "../auth/auth-store.js";
 import type { SlidingWindowRateLimiter } from "../shared/rate-limiter.js";
@@ -20,6 +22,8 @@ export interface BotDependencies {
   requestLimiter: SlidingWindowRateLimiter;
   webAppUrl: string;
   scheduleService?: ScheduleService;
+  studentResults?: ResultStore;
+  renderResultPage?: typeof renderResultPage;
   scheduleImageRenderer?: ScheduleImageRenderer;
   scheduleImageStore?: ScheduleImageStore;
   scheduleTextStore?: ScheduleTextStore;

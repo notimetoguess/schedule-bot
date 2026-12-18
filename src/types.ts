@@ -53,6 +53,24 @@ export interface StudentSubject {
   semesterName: string;
 }
 
+export interface Assessment extends StudentSubject {
+  type?: string;
+  score?: string;
+  instructor?: string;
+  credits?: string;
+  ects?: string;
+}
+
+export interface ProfileSummary {
+  name?: string;
+  group?: string;
+  course?: string;
+  faculty?: string;
+  specialty?: string;
+  educationLevel?: string;
+  email?: string;
+}
+
 export type BachelorCourse = 1 | 2 | 3 | 4;
 
 /** Minimal persisted academic context. Additional profile fields may be added later. */

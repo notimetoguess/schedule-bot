@@ -6,6 +6,19 @@ import { MongoAuthStore, type AuthDocument } from "../src/auth/mongo-auth-store.
 
 const silentLogger = { info() {}, warn() {}, error() {} };
 
+test("renewal must match a live token without extending or recreating a session", async () => {
+  const store = new MemoryAuthStore();
+  const expiresAt = Date.now() + 60_000;
+  await store.set("42", { accessToken: "first", expiresAt });
+  assert.equal(await store.renew("42", "first", "second"), true);
+  assert.equal(await store.renew("42", "first", "stale"), false);
+  assert.deepEqual(await store.get("42"), { accessToken: "second", expiresAt });
+  await store.delete("42");
+  assert.equal(await store.renew("42", "second", "stale"), false);
+  await store.set("42", { accessToken: "third", expiresAt: Date.now() });
+  assert.equal(await store.renew("42", "third", "stale"), false);
+});
+
 test("memory store uses fixed expiry and conditionally deletes rejected tokens", async () => {
   const store = new MemoryAuthStore();
   await store.set("42", { accessToken: "old", expiresAt: 2000 });
